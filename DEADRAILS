@@ -1,0 +1,373 @@
+-- Check for table that is shared between executions.
+if not shared then
+	return warn("No shared, no script.")
+end
+
+-- Services.
+local playersService = game:GetService("Players")
+local replicatedStorage = game:GetService("ReplicatedStorage")
+local userInputService = game:GetService("UserInputService")
+local tweenService = game:GetService("TweenService")
+
+-- Constants.
+local BOND_NAME = "Bond"
+local TOGGLE_KEY = Enum.KeyCode.K
+local HIDE_KEY = Enum.KeyCode.RightShift
+local LOOP_DELAY = 0.25
+local ACCENT_COLOR = Color3.fromRGB(140, 90, 255)
+local OFF_COLOR = Color3.fromRGB(38, 38, 52)
+local GREEN_COLOR = Color3.fromRGB(80, 220, 120)
+local RED_COLOR = Color3.fromRGB(235, 70, 80)
+
+-- State.
+local localPlayer = playersService.LocalPlayer
+local Sticky = { enabled = false, running = true }
+local connections = {}
+local bonds = {}
+local pulledBonds = {}
+local collectedCount = 0
+
+-- Detach any previous instance.
+if shared.Sticky then
+	shared.Sticky.detach()
+end
+shared.Sticky = Sticky
+
+---Create an instance with properties.
+---@param className string
+---@param properties table
+---@param parent Instance
+---@return Instance
+local function create(className, properties, parent)
+	local instance = Instance.new(className)
+
+	for key, value in pairs(properties) do
+		instance[key] = value
+	end
+
+	instance.Parent = parent
+	return instance
+end
+
+---Track a connection for cleanup.
+---@param signal RBXScriptSignal
+---@param callback function
+local function connect(signal, callback)
+	table.insert(connections, signal:Connect(callback))
+end
+
+---Register an instance if it is a bond.
+---@param instance Instance
+local function registerBond(instance)
+	if instance.Name ~= BOND_NAME then
+		return
+	end
+
+	if not (instance:IsA("Model") or instance:IsA("BasePart")) then
+		return
+	end
+
+	if instance.Parent and instance.Parent.Name == BOND_NAME then
+		return
+	end
+
+	bonds[instance] = true
+end
+
+---Move a bond to the target CFrame.
+---@param bond Instance
+---@param targetCFrame CFrame
+local function moveBond(bond, targetCFrame)
+	if bond:IsA("Model") then
+		bond:PivotTo(targetCFrame)
+		return
+	end
+
+	bond.CFrame = targetCFrame
+end
+
+---Fire the prompt and pickup remote for a bond.
+---@param bond Instance
+local function collectBond(bond)
+	local prompt = bond:FindFirstChildWhichIsA("ProximityPrompt", true)
+	if prompt then
+		fireproximityprompt(prompt)
+	end
+
+	local remotes = replicatedStorage:FindFirstChild("Remotes")
+	local toolFolder = remotes and remotes:FindFirstChild("Tool")
+	local pickup = toolFolder and toolFolder:FindFirstChild("PickUpTool")
+	if pickup then
+		pickup:FireServer(bond)
+	end
+end
+
+---Pull every known bond onto the player.
+local function pullBonds()
+	local character = localPlayer.Character
+	local hrp = character and character:FindFirstChild("HumanoidRootPart")
+	if not hrp then
+		return
+	end
+
+	local targetCFrame = hrp.CFrame * CFrame.new(0, 0, -3)
+
+	for bond in pairs(bonds) do
+		if not bond.Parent then
+			bonds[bond] = nil
+			continue
+		end
+
+		pulledBonds[bond] = true
+		pcall(moveBond, bond, targetCFrame)
+		pcall(collectBond, bond)
+	end
+end
+
+-- Build the UI.
+local guiParent = (gethui and gethui()) or game:GetService("CoreGui")
+
+local screenGui = create("ScreenGui", {
+	Name = "STICKY",
+	ResetOnSpawn = false,
+	ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+}, guiParent)
+
+local mainFrame = create("Frame", {
+	Size = UDim2.fromOffset(280, 252),
+	Position = UDim2.new(0.5, -140, 0.5, -126),
+	BackgroundColor3 = Color3.fromRGB(18, 18, 26),
+	BorderSizePixel = 0,
+}, screenGui)
+
+create("UICorner", { CornerRadius = UDim.new(0, 12) }, mainFrame)
+create("UIStroke", { Color = ACCENT_COLOR, Thickness = 1.5, Transparency = 0.2 }, mainFrame)
+
+local titleBar = create("Frame", {
+	Size = UDim2.new(1, 0, 0, 40),
+	BackgroundColor3 = Color3.fromRGB(26, 26, 38),
+	BorderSizePixel = 0,
+}, mainFrame)
+
+create("UICorner", { CornerRadius = UDim.new(0, 12) }, titleBar)
+
+create("TextLabel", {
+	Size = UDim2.new(1, -50, 1, 0),
+	Position = UDim2.fromOffset(14, 0),
+	BackgroundTransparency = 1,
+	Text = "STICKY",
+	TextColor3 = ACCENT_COLOR,
+	Font = Enum.Font.GothamBlack,
+	TextSize = 20,
+	TextXAlignment = Enum.TextXAlignment.Left,
+}, titleBar)
+
+create("TextLabel", {
+	Size = UDim2.new(1, -50, 1, 0),
+	Position = UDim2.fromOffset(100, 2),
+	BackgroundTransparency = 1,
+	Text = "Dead Rails",
+	TextColor3 = Color3.fromRGB(130, 130, 150),
+	Font = Enum.Font.Gotham,
+	TextSize = 12,
+	TextXAlignment = Enum.TextXAlignment.Left,
+}, titleBar)
+
+local statusDot = create("Frame", {
+	Size = UDim2.fromOffset(10, 10),
+	Position = UDim2.new(1, -24, 0.5, -5),
+	BackgroundColor3 = RED_COLOR,
+	BorderSizePixel = 0,
+}, titleBar)
+
+create("UICorner", { CornerRadius = UDim.new(1, 0) }, statusDot)
+
+local function createStatLabel(yPosition)
+	return create("TextLabel", {
+		Size = UDim2.new(1, -28, 0, 20),
+		Position = UDim2.fromOffset(14, yPosition),
+		BackgroundTransparency = 1,
+		Text = "",
+		TextColor3 = Color3.fromRGB(215, 215, 230),
+		Font = Enum.Font.GothamMedium,
+		TextSize = 14,
+		TextXAlignment = Enum.TextXAlignment.Left,
+	}, mainFrame)
+end
+
+local loadedLabel = createStatLabel(52)
+local collectedLabel = createStatLabel(74)
+
+local function createButton(text, yPosition, height, color)
+	local button = create("TextButton", {
+		Size = UDim2.new(1, -28, 0, height),
+		Position = UDim2.fromOffset(14, yPosition),
+		BackgroundColor3 = color,
+		BorderSizePixel = 0,
+		Text = text,
+		TextColor3 = Color3.fromRGB(255, 255, 255),
+		Font = Enum.Font.GothamBold,
+		TextSize = 14,
+		AutoButtonColor = false,
+	}, mainFrame)
+
+	create("UICorner", { CornerRadius = UDim.new(0, 8) }, button)
+	return button
+end
+
+local toggleButton = createButton("AUTO PULL: OFF", 104, 40, OFF_COLOR)
+local pullOnceButton = createButton("PULL ONCE", 152, 34, ACCENT_COLOR)
+local unloadButton = createButton("UNLOAD", 194, 30, Color3.fromRGB(70, 30, 40))
+
+create("TextLabel", {
+	Size = UDim2.new(1, 0, 0, 18),
+	Position = UDim2.new(0, 0, 1, -22),
+	BackgroundTransparency = 1,
+	Text = "K toggle  |  RightShift hide",
+	TextColor3 = Color3.fromRGB(100, 100, 120),
+	Font = Enum.Font.Gotham,
+	TextSize = 11,
+}, mainFrame)
+
+---Set the auto pull state and update the UI.
+---@param state boolean
+local function setEnabled(state)
+	Sticky.enabled = state
+	toggleButton.Text = state and "AUTO PULL: ON" or "AUTO PULL: OFF"
+	statusDot.BackgroundColor3 = state and GREEN_COLOR or RED_COLOR
+
+	tweenService:Create(toggleButton, TweenInfo.new(0.2), {
+		BackgroundColor3 = state and ACCENT_COLOR or OFF_COLOR,
+	}):Play()
+end
+
+-- Dragging.
+local dragging, dragStart, startPosition
+
+connect(titleBar.InputBegan, function(input)
+	if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then
+		return
+	end
+
+	dragging = true
+	dragStart = input.Position
+	startPosition = mainFrame.Position
+end)
+
+connect(userInputService.InputChanged, function(input)
+	if not dragging then
+		return
+	end
+
+	if input.UserInputType ~= Enum.UserInputType.MouseMovement and input.UserInputType ~= Enum.UserInputType.Touch then
+		return
+	end
+
+	local delta = input.Position - dragStart
+	mainFrame.Position = UDim2.new(
+		startPosition.X.Scale,
+		startPosition.X.Offset + delta.X,
+		startPosition.Y.Scale,
+		startPosition.Y.Offset + delta.Y
+	)
+end)
+
+connect(userInputService.InputEnded, function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		dragging = false
+	end
+end)
+
+-- Buttons.
+connect(toggleButton.MouseButton1Click, function()
+	setEnabled(not Sticky.enabled)
+end)
+
+connect(pullOnceButton.MouseButton1Click, function()
+	pullBonds()
+end)
+
+connect(unloadButton.MouseButton1Click, function()
+	Sticky.detach()
+end)
+
+connect(userInputService.InputBegan, function(input, processed)
+	if processed then
+		return
+	end
+
+	if input.KeyCode == TOGGLE_KEY then
+		setEnabled(not Sticky.enabled)
+	elseif input.KeyCode == HIDE_KEY then
+		mainFrame.Visible = not mainFrame.Visible
+	end
+end)
+
+-- Bond tracking.
+for _, descendant in ipairs(workspace:GetDescendants()) do
+	registerBond(descendant)
+end
+
+connect(workspace.DescendantAdded, registerBond)
+
+connect(workspace.DescendantRemoving, function(instance)
+	if not bonds[instance] then
+		return
+	end
+
+	bonds[instance] = nil
+
+	if pulledBonds[instance] then
+		pulledBonds[instance] = nil
+		collectedCount += 1
+	end
+end)
+
+---Error handler for loops.
+---@param err string
+local function onLoopError(err)
+	warn("STICKY error:", err)
+end
+
+-- Pull loop.
+task.spawn(function()
+	while Sticky.running do
+		if Sticky.enabled then
+			xpcall(pullBonds, onLoopError)
+		end
+
+		task.wait(LOOP_DELAY)
+	end
+end)
+
+-- Stats loop.
+task.spawn(function()
+	while Sticky.running do
+		local loadedCount = 0
+
+		for _ in pairs(bonds) do
+			loadedCount += 1
+		end
+
+		loadedLabel.Text = "Bonds loaded:  " .. loadedCount
+		collectedLabel.Text = "Collected:  " .. collectedCount
+		task.wait(0.5)
+	end
+end)
+
+---Stop everything and clean up.
+function Sticky.detach()
+	Sticky.running = false
+	Sticky.enabled = false
+
+	for _, connection in ipairs(connections) do
+		connection:Disconnect()
+	end
+
+	table.clear(connections)
+	screenGui:Destroy()
+
+	if shared.Sticky == Sticky then
+		shared.Sticky = nil
+	end
+end
